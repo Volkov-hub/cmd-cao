@@ -13,16 +13,112 @@ function nav(){$('nav').innerHTML=groups.map(([title,...ks])=>(title?'<h3>'+titl
 function rows(k){return (data[k]||[]).filter(x=>!center||meta[k][6]<0||norm(x.v[meta[k][6]])===norm(center))}
 function centers(){return [...new Set((data.staff||[]).map(x=>x.v[1]).filter(Boolean))]}
 function time(){let d=new Date();$('#status').textContent=live?'Обновлено в '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+' · Изменения из Google Таблиц загружаются при открытии раздела и каждую минуту.':'Локальный просмотр · Данные для проверки интерфейса'}
-async function load(reset=false){if(!authorized()){landing();return}if(saving||modal.open)return;let seq=++stamp;loading=true;try{if(reset||!data.staff||page==='home'){let r=await api('overview');if(seq!==stamp)return;Object.assign(data,r.data);favorites=r.fav.filter(k=>SCHEMA.some(d=>d[0]===k));$('#identity').textContent=r.user;$('#avatar').textContent=r.user[0].toUpperCase()}
-if(page==='staff'&&!reset){let latest=await api('getSection','chief');if(seq!==stamp)return;data.chief=latest}if(meta[page]&&(!reset||!['staff','chief','leave','plan','leaders','schedule'].includes(page))){let r=await api('getSection',page);if(seq!==stamp)return;data[page]=r}
-if(seq!==stamp)return;render();time()}catch(e){if(seq===stamp){if(!authorized())return landing();if(data.staff&&!view.querySelector('.loading')){toast('Не удалось обновить данные. Сохранена последняя загруженная версия.');return}view.innerHTML='<div class="box"><h2>Не удалось открыть данные</h2><p class="hint">'+esc(e.message)+'</p><button class="primary" data-refresh>Повторить</button> <a rel="noopener noreferrer" href="https://docs.google.com/spreadsheets/d/'+BOOK+'/edit">Открыть таблицу</a></div>'}}finally{if(seq===stamp)loading=false}}
+const mainKeys=['staff','chief','leave','leaders','plan','schedule'],issues=new Map(),reads=new Map()
+let preferBackup=0,retryHandle=0
+function savedStars(){
+ try{const a=JSON.parse(localStorage.getItem(profile)||'[]');if(Array.isArray(a))return a.filter(k=>meta[k])}catch{}
+ return favorites
+}
+function delay(ms){return new Promise(ok=>setTimeout(ok,ms))}
+async function readSafe(k){
+ if(navigator.onLine===false)throw Error('Нет подключения к интернету.')
+ const primary=async()=>({rows:await publicSection(k),mode:''})
+ if(Date.now()>preferBackup){
+  try{return await primary()}catch{preferBackup=Date.now()+25000}
+ }
+ if(!linkPort)await delay(750)
+ if(linkPort&&!linkPort.source.closed){
+  try{return {rows:await rpc('getSection',k),mode:''}}catch{}
+ }
+ try{
+  const rows=await publicSection(k,true)
+  if(mainKeys.includes(k)&&!rows.length)throw Error()
+  return {rows,mode:'preview'}
+ }catch{
+  await delay(700)
+  return primary()
+ }
+}
+function getRows(k){
+ if(!reads.has(k))reads.set(k,readSafe(k).finally(()=>reads.delete(k)))
+ return reads.get(k)
+}
+function note(keys){
+ const failed=keys.filter(k=>issues.get(k)==='failed')
+ const backup=keys.filter(k=>issues.get(k)==='preview')
+ const label=ks=>ks.map(k=>names[k]).join(', ')
+ const message=[failed.length?'Не удалось обновить '+label(failed)+'. Ранее загруженные данные могут быть устаревшими.':'',backup.length?'Резервный просмотр. Google может пропустить скрытые строки и отдельные значения в разделах «'+label(backup)+'». Для полной загрузки подключите Google.':''].filter(Boolean).join(' ')
+ let box=document.getElementById('loadNotice')
+ if(!message){box?.remove();return}
+ if(!box){box=document.createElement('div');box.id='loadNotice';box.setAttribute('role','status');view.before(box)}
+ box.innerHTML='<span>'+esc(message)+'</span><button data-refresh>Повторить</button><button id="recoverGoogle">Подключить Google</button>'
+ box.querySelector('#recoverGoogle').onclick=()=>beginLink(true)
+}
+async function load(reset=false){
+ if(!authorized()){landing();return}
+ if(saving||modal.open)return
+ const seq=++stamp
+ loading=true
+ clearTimeout(retryHandle)
+ const keys=page==='home'?mainKeys:page==='staff'?['staff','chief']:meta[page]?[page]:[]
+ if(page!=='home'&&!data.staff&&page!=='staff'&&page!=='fav')keys.push('staff')
+ if(reset)preferBackup=0
+ favorites=savedStars()
+ try{
+  await Promise.all(keys.map(async k=>{
+   try{
+    const {rows,mode}=await getRows(k)
+    if(seq!==stamp)return
+    if(mode&&data[k]&&!issues.get(k)){issues.set(k,'failed');return}
+    data[k]=rows
+    if(mode)issues.set(k,mode);else issues.delete(k)
+   }catch{if(seq===stamp)issues.set(k,'failed')}
+  }))
+  if(seq!==stamp||modal.open)return
+  note(keys)
+  if((page==='home'&&!keys.some(k=>data[k]))||(meta[page]&&!data[page]))throw Error()
+  render()
+  if(keys.some(k=>issues.get(k)==='failed'))$('#status').textContent='Часть данных не обновилась.'
+  else time()
+ }catch{
+  if(seq!==stamp)return
+  view.innerHTML='<div class="box"><h2>Нет ответа от Google Таблиц</h2><p class="hint">Проверьте интернет или нажмите «Подключить Google» и выберите рабочий аккаунт. После подключения данные загрузятся автоматически.</p><a rel="noopener noreferrer" href="https://docs.google.com/spreadsheets/d/'+BOOK+'/edit">Открыть рабочую таблицу</a></div>'
+ }finally{
+  if(seq===stamp){
+   loading=false
+   if(keys.some(k=>issues.has(k))&&linkPort&&!linkPort.source.closed&&keys.some(k=>issues.get(k)==='preview'))retryHandle=setTimeout(()=>{if(!loading&&!modal.open&&!document.hidden)load()},30000)
+  }
+ }
+}
+function refreshAfterLink(){
+ if(!issues.size)return
+ if(loading){setTimeout(refreshAfterLink,1000);return}
+ if(!modal.open){preferBackup=Date.now()+20000;load()}
+}
+async function showRow(r){
+ const k=page
+ if(issues.get(k)==='preview'){
+  if(!linkPort){toast('Для проверки строки нажмите «Подключить Google».');return}
+  const x=data[k].find(o=>o.r===r)
+  if(!x)return
+  try{
+   const fresh=await rpc('getSection',k)
+   if(page!==k||modal.open)return
+   const same=fresh.find(y=>y.r===r)
+   data[k]=fresh;issues.delete(k);render();note([k])
+   if(!same||[0,1,2,3].some(i=>x.v[i]!==same.v[i])){toast('Загружен полный список. Выберите строку ещё раз.');return}
+  }catch{toast('Не удалось проверить строку. Подключите Google повторно.');return}
+ }
+ edit(r)
+}
+
 function go(k,f='',q=''){if(!names[k])return;if(k==='staff'&&['ТУ','Без ЦМД'].includes(center))center='';teamScope=null;overviewMode=true;page=k;query=q;filter=f;$('#hits').hidden=true;$('#query').value='';$('aside').classList.remove('open');nav();window.scrollTo(0,0);view.innerHTML='<div class="loading">Загрузка…</div>';load()}
 function header(){return '<div class="heading"><h1>'+names[page]+'</h1><div class="actions">'+((page==='home'||meta[page]?.[6]>=0)?'<select id="center" aria-label="Центр"><option value="">Все центры</option>'+options([...centers(),'ТУ','Без ЦМД'],center)+'</select>':'')+(meta[page]?'<button title="Избранное" aria-label="Избранное" class="'+(favorites.includes(page)?'filled':'')+'" data-star="'+page+'">'+icon('fav')+'</button>':'')+'<button data-refresh aria-label="Обновить" title="Обновить">'+icon('refresh')+'</button></div></div>'}
 function intervals(x){let out=[];for(let j of [38,41,44,47])if(x.v[j]&&x.v[j+2])out.push([x.v[j],x.v[j+2]]);return out}
 const day=s=>{let [d,m,y]=s.split('.');return Date.UTC(+y,+m-1,+d)},range=m=>[Date.UTC(2027,m,1),Date.UTC(2027,m+1,0)],inMonth=(x,m)=>intervals(x).some(([a,b])=>day(a)<=range(m)[1]&&day(b)>=range(m)[0]);
 function modules(keys){return '<div class="modules">'+keys.map(k=>btn(k,bubble(k)+names[k]+(favorites.includes(k)?'<span>'+icon('fav')+'</span>':''),'class="module"')).join('')+'</div>'}
-function dashboard(){let staff=rows('staff'),lv=rows('leave').filter(x=>!extraLeave(x)),ldr=rows('leaders'),sch=rows('schedule'),p=rows('plan'),count=staff.filter(x=>x.v[3]).length,missing=staff.length-count,dates=lv.filter(x=>intervals(x).length).length,unverified=ldr.filter(x=>x.v[1]&&x.v[8]!=='Подтверждён').length,nums=months.map((_,m)=>lv.filter(x=>inMonth(x,m)).length),max=Math.max(1,...nums),kpi=(k,t,v,cap)=>btn(k,'<span class="row">'+t+bubble(k)+'</span><strong>'+v+'</strong><small>'+cap+'</small>','class="kpi"'),attention=(k,f,t,n)=>btn(k,esc(t)+'<span class="number '+(n?'warn':'')+'">'+n+'</span>','data-filter="'+f+'"');
-return '<section class="hero">'+$('#city').innerHTML+'<div><div class="eyebrow">Московское долголетие &nbsp; / &nbsp; 2027</div><h2>'+(center?esc(center):'Центральный округ')+'</h2>'+btn('staff','Открыть штатку')+'</div></section><div class="kpis">'+kpi('staff','Штатные единицы',staff.length,'Занято: '+count+' · Вакансий: '+missing)+kpi('leave','Отпуска',dates+' <small>из '+lv.length+'</small>','строк с датами')+kpi('plan','План развития',p.filter(x=>x.v[3]!==''&&x.v[3]!=null).length+' <small>из '+p.length+'</small>','внесён факт по ЛД')+kpi('leaders','Совет лидеров',ldr.filter(x=>x.v[1]).length,'представителей в списке')+'</div><div class="split"><section class="box"><div class="sectionHead"><h2>Отпуска по месяцам</h2>'+btn('leave','Календарь')+'</div><small>Строки графика с отпуском в этом месяце</small><div class="bars">'+nums.map((n,m)=>'<button data-month="'+m+'" aria-label="'+months[m]+', '+n+'"><b>'+n+'</b><i style="height:'+Math.max(1,n/max*72)+'%"></i><small>'+months[m].slice(0,3).toLowerCase()+'</small></button>').join('')+'</div></section><section class="box"><div class="sectionHead"><h2>Требуют внимания</h2></div><div class="attention">'+attention('staff','blank','Вакансии',missing)+attention('leave','missing','В графике нет дат',lv.length-dates)+attention('leaders','unconfirmed','Состав совета на сверке',unverified)+attention('schedule','empty','Без подписанных графиков',sch.filter(x=>!x.v.slice(7,19).some(Boolean)).length)+'</div></section></div><h2 class="sub">'+(favorites.length?'Избранное':'Быстрый доступ')+'</h2>'+modules(favorites.length?favorites:['chief','schedule','road','leaders','service','info'])}
+function dashboard(){let staff=rows('staff'),lv=rows('leave').filter(x=>!extraLeave(x)),ldr=rows('leaders'),sch=rows('schedule'),p=rows('plan'),count=staff.filter(x=>x.v[3]).length,missing=staff.length-count,dates=lv.filter(x=>intervals(x).length).length,unverified=ldr.filter(x=>x.v[1]&&x.v[8]!=='Подтверждён').length,nums=months.map((_,m)=>lv.filter(x=>inMonth(x,m)).length),max=Math.max(1,...nums),kpi=(k,t,v,cap)=>!data[k]?btn(k,esc(t)+' · Нет данных','class="kpi"'):btn(k,'<span class="row">'+t+bubble(k)+'</span><strong>'+v+'</strong><small>'+cap+'</small>','class="kpi"'),attention=(k,f,t,n)=>!data[k]?'':btn(k,esc(t)+'<span class="number '+(n?'warn':'')+'">'+n+'</span>','data-filter="'+f+'"');
+return '<section class="hero">'+$('#city').innerHTML+'<div><div class="eyebrow">Московское долголетие &nbsp; / &nbsp; 2027</div><h2>'+(center?esc(center):'Центральный округ')+'</h2>'+btn('staff','Открыть штатку')+'</div></section><div class="kpis">'+kpi('staff','Штатные единицы',staff.length,'Занято: '+count+' · Вакансий: '+missing)+kpi('leave','Отпуска',dates+' <small>из '+lv.length+'</small>','строк с датами')+kpi('plan','План развития',p.filter(x=>x.v[3]!==''&&x.v[3]!=null).length+' <small>из '+p.length+'</small>','внесён факт по ЛД')+kpi('leaders','Совет лидеров',ldr.filter(x=>x.v[1]).length,'представителей в списке')+'</div><div class="split"><section class="box"><div class="sectionHead"><h2>Отпуска по месяцам</h2>'+btn('leave','Календарь')+'</div><small>Строки графика с отпуском в этом месяце</small><div class="bars">'+(!data.leave?'Данные об отпусках не загрузились':nums.map((n,m)=>'<button data-month="'+m+'" aria-label="'+months[m]+', '+n+'"><b>'+n+'</b><i style="height:'+Math.max(1,n/max*72)+'%"></i><small>'+months[m].slice(0,3).toLowerCase()+'</small></button>').join(''))+'</div></section><section class="box"><div class="sectionHead"><h2>Требуют внимания</h2></div><div class="attention">'+attention('staff','blank','Вакансии',missing)+attention('leave','missing','В графике нет дат',lv.length-dates)+attention('leaders','unconfirmed','Состав совета на сверке',unverified)+attention('schedule','empty','Без подписанных графиков',sch.filter(x=>!x.v.slice(7,19).some(Boolean)).length)+'</div></section></div><h2 class="sub">'+(favorites.length?'Избранное':'Быстрый доступ')+'</h2>'+modules(favorites.length?favorites:['chief','schedule','road','leaders','service','info'])}
 const extraLeave=x=>String(x.v[50]||'').startsWith('Отдельно ·');
 const shortPerson=s=>{let p=String(s||'').trim().split(/\s+/);return p.length<3?s:p[0]+' '+p.slice(1,3).map(n=>n[0]+'.').join('')};
 const manager=c=>(data.chief||[]).find(x=>norm(x.v[1])===norm(c));
@@ -117,7 +213,7 @@ if('layout'in a){overviewMode=!overviewMode;render();return}if('team'in a){const
 if('go' in a){if(a.clear)center='';go(a.go,a.filter||'',a.q||'')}
 if('refresh'in a)load(true);if('menu'in a)$('aside').classList.toggle('open');if('month'in a){month=+a.month;go('leave')}
 if('add'in a){let k=page;b.disabled=true;try{let z=await api('nextRecord',k);if(k!==page)return;data[k]=data[k].filter(x=>x.r!==z.r);data[k].push(z);edit(z.r);modal.addEventListener('close',()=>{data[k]=data[k].filter(x=>x.r!==z.r||x.v.some(Boolean))},{once:true})}catch(e){toast(e.message)}finally{b.disabled=false}}
-if('row'in a)edit(+a.row);if('replace'in a)edit(selected.r,true);if('close'in a)modal.close();
+if('row'in a)showRow(+a.row);if('replace'in a)edit(selected.r,true);if('close'in a)modal.close();
 if('star'in a){let f=new Set(favorites);if(f.has(a.star))f.delete(a.star);else f.add(a.star);try{favorites=await api('favorites',[...f]);render();toast(f.has(a.star)?'Добавлено в избранное':'Удалено из избранного')}catch(err){toast(err.message)}}});
 document.addEventListener('change',e=>{let el=e.target;if(el.id==='center'){center=el.value;render()}if(el.id==='month'){month=months.indexOf(el.value);render()}if(el.id==='statusFilter'){filter=el.value;table()}});
 document.addEventListener('input',e=>{if(e.target.id==='filter'){query=e.target.value;table()}if(e.target.id==='query'){let q=norm(e.target.value),out=[];$('#hits').hidden=!q;if(!q)return;for(let [k,n] of Object.entries(names))if(norm(n).includes(q))out.push(btn(k,icon(k)+esc(n),'data-clear="1"'));for(let x of [...(data.staff||[]),...(data.chief||[])])if(x.v[3]&&norm(x.v[3]+' '+x.v[1]).includes(q))out.push(btn(x.r<17?'chief':'staff',esc(x.v[3])+' <small>'+esc(x.v[1])+'</small>','data-clear="1" data-q="'+esc(x.v[3])+'"'));for(let n of centers())if(norm(n).includes(q))out.unshift(btn('centers',esc(n),'data-clear="1" data-q="'+esc(n)+'"'));$('#hits').innerHTML=out.slice(0,12).join('')||'<div class="empty">Совпадений нет</div>'}});
@@ -142,13 +238,7 @@ function landing(){
  }
 function startPortal(){if(BOOK){openPublic();addConnector()}else landing()}
 async function api(method,k){
- if(method==='favorites'){localStorage.setItem(profile,JSON.stringify(k));return k}
- if(method==='overview'){
- const keys=['staff','chief','leave','leaders','plan','schedule']
- const sections=await Promise.all(keys.map(async n=>[n,await publicSection(n)]))
- return {data:Object.fromEntries(sections),fav:JSON.parse(localStorage.getItem(profile)||'[]'),user:'Мой профиль'}
- }
- if(method==='getSection')return publicSection(k)
+ if(method==='favorites'){try{localStorage.setItem(profile,JSON.stringify(k))}catch{}return k}
  if(method==='saveRecord')return commitRow(k)
  if(method==='nextRecord')return rpc(method,k)
  throw Error('Недоступная операция')
@@ -170,20 +260,25 @@ function csvRows(text){
  if(row.length||field){row.push(field);result.push(row)}
  return result
 }
-async function publicSection(k){
+async function publicSection(k,backup=false){
  const [,,gid,a,b,w]=meta[k]
  let col='',n=w
  while(n){n--;col=String.fromCharCode(65+n%26)+col;n=Math.floor(n/26)}
- const url='https://docs.google.com/spreadsheets/d/'+BOOK+'/export?format=csv&gid='+gid+'&range=A'+a+':'+col+b
- const res=await fetch(url,{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(30000)})
+ const url='https://docs.google.com/spreadsheets/d/'+BOOK+(backup?'/gviz/tq?headers=0&tqx=out:csv&gid=':'/export?format=csv&gid=')+gid+'&range=A'+a+':'+col+b
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),backup?12000:9500)
+ let text
+ try{
+ const res=await fetch(url,{credentials:'omit',cache:'no-store',signal:controller.signal})
  if(!res.ok||!res.headers.get('content-type')?.includes('csv'))throw Error('Проверьте доступ к таблице по ссылке.')
+ text=await res.text();if(!text&&mainKeys.includes(k))throw Error()
+ }finally{clearTimeout(timer)}
  let group=''
- return csvRows((await res.text()).replace(/^\uFEFF/,'')).map((row,i)=>{
+ return csvRows(text.replace(/^\uFEFF/,'')).map((row,i)=>{
   const v=Array.from({length:w},(_,c)=>row[c]||'')
   if(!v.some(x=>x.trim())||k==='leave'&&!v[1]||k==='schedule'&&!v[6])return null
   if(k==='leave')v.fill('',4,36)
   if(k==='rooms'||k==='info'){const c=k==='rooms'?1:0;group=v[c]||group;v[c]=group}
-  return {r:a+i,v,urls:{}}
+  return {r:backup&&k==='staff'&&/^\d+$/.test(v[0])?a+Number(v[0])-1:a+i,v,urls:{}}
  }).filter(Boolean)
 }
 function openPublic(){
@@ -210,7 +305,7 @@ function linkState(label,good=false){
 function beginLink(popup=false){
  if(saving||requests.size)return
  linkPort=null
- linkToken=crypto.randomUUID()
+ linkToken=makeId()
  const url=gateway+'?bridge='+linkToken+(popup?'&popup=1':'')
  const key=linkToken
  bridgeFrame?.remove()
@@ -230,7 +325,7 @@ window.addEventListener('message',e=>{
  if(!m||!linkToken||m.cao!==linkToken||!/^https:\/\/[a-z0-9-]+(?:\.script)?\.googleusercontent\.com$/.test(e.origin))return
  if(m.ready&&!linkPort){
   linkPort={source:e.source,origin:e.origin}
-  linkState('Редактирование подключено',true)
+  linkState('Редактирование подключено',true);refreshAfterLink()
   const tip=document.getElementById('saveStatus')
   if(tip)tip.textContent='Связь установлена. Нажмите «Сохранить».'
   return
@@ -244,7 +339,7 @@ window.addEventListener('message',e=>{
 function rpc(name,arg){
  if(!linkPort||linkPort.source.closed||!navigator.onLine)throw Error('Связь прервана. Нажмите «Подключить Google» и дождитесь подтверждения.')
  return new Promise((resolve,reject)=>{
-  const id=crypto.randomUUID()
+  const id=makeId()
   const timer=setTimeout(()=>{
    requests.delete(id);linkPort=null;linkState('Подключить Google')
    reject(Error(name==='saveRecord'?'Подтверждение не получено. Перед повтором проверьте строку.':'Нет ответа Google. Подключитесь повторно.'))
@@ -279,3 +374,5 @@ async function commitRow(p){
   return values
  }finally{saving=false}
 }
+
+function makeId(){return crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(18)),n=>n.toString(16).padStart(2,'0')).join('')}
