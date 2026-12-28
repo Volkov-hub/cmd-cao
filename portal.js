@@ -15,7 +15,7 @@ function centers(){return [...new Set((data.staff||[]).map(x=>x.v[1]).filter(Boo
 function time(){let d=new Date();$('#status').textContent=live?'Обновлено в '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+' · Изменения из Google Таблиц загружаются при открытии раздела и каждую минуту.':'Локальный просмотр · Данные для проверки интерфейса'}
 async function load(reset=false){if(!authorized()){landing();return}let seq=++stamp;loading=true;try{if(reset||!data.staff||page==='home'){let r=await api('overview');if(seq!==stamp)return;Object.assign(data,r.data);favorites=r.fav.filter(k=>SCHEMA.some(d=>d[0]===k));$('#identity').textContent=r.user;$('#avatar').textContent=r.user[0].toUpperCase()}
 if(page==='staff'&&!reset){let latest=await api('getSection','chief');if(seq!==stamp)return;data.chief=latest}if(meta[page]&&(!reset||!['staff','chief','leave','plan','leaders','schedule'].includes(page))){let r=await api('getSection',page);if(seq!==stamp)return;data[page]=r}
-if(seq!==stamp)return;render();time()}catch(e){if(seq===stamp){if(!authorized())return landing();view.innerHTML='<div class="box"><h2>Не удалось открыть данные</h2><p class="hint">'+esc(e.message)+'</p><button class="primary" data-refresh>Повторить</button></div>'}}finally{if(seq===stamp)loading=false}}
+if(seq!==stamp)return;render();time()}catch(e){if(seq===stamp){if(!authorized())return landing();view.innerHTML='<div class="box"><h2>Не удалось открыть данные</h2><p class="hint">'+esc(e.message)+'</p><button class="primary" data-refresh>Повторить</button> <a rel="noopener noreferrer" href="https://docs.google.com/spreadsheets/d/'+BOOK+'/edit">Открыть таблицу</a></div>'}}finally{if(seq===stamp)loading=false}}
 function go(k,f='',q=''){if(!names[k])return;if(k==='staff'&&['ТУ','Без ЦМД'].includes(center))center='';teamScope=null;overviewMode=true;page=k;query=q;filter=f;$('#hits').hidden=true;$('#query').value='';$('aside').classList.remove('open');nav();window.scrollTo(0,0);view.innerHTML='<div class="loading">Загрузка…</div>';load()}
 function header(){return '<div class="heading"><h1>'+names[page]+'</h1><div class="actions">'+((page==='home'||meta[page]?.[6]>=0)?'<select id="center" aria-label="Центр"><option value="">Все центры</option>'+options([...centers(),'ТУ','Без ЦМД'],center)+'</select>':'')+(meta[page]?'<button title="Избранное" aria-label="Избранное" class="'+(favorites.includes(page)?'filled':'')+'" data-star="'+page+'">'+icon('fav')+'</button>':'')+'<button data-refresh aria-label="Обновить" title="Обновить">'+icon('refresh')+'</button></div></div>'}
 function intervals(x){let out=[];for(let j of [38,41,44,47])if(x.v[j]&&x.v[j+2])out.push([x.v[j],x.v[j+2]]);return out}
@@ -63,7 +63,7 @@ function split(rest,left,arr){if(left===1){const plan=[...arr,rest],score=Math.m
 split(units,cols,[]);grid.classList.toggle('solo',cols===1);grid.style.gridTemplateColumns='repeat('+cols+',minmax(0,1fr))';grid.innerHTML=parts.map(col=>'<div class="atlasColumn">'+col.map(u=>u.markup).join('')+'</div>').join('')}
 function render(){nav();if(overviewMode&&['staff','leave'].includes(page)){view.innerHTML=boardHeader();table();return}view.innerHTML=header()+(page==='home'?dashboard():page==='fav'?favorites.length?modules(favorites):'<div class="box">Нажмите звезду рядом с заголовком раздела, чтобы добавить его сюда.</div>':section());if(meta[page])table()}
 const statuses={staff:{blank:'Вакансии'},chief:{blank:'Не указан руководитель'},leave:{extra:'Вне списка',missing:'Без дат',over:'Пересечения',review:'На сверку'},leaders:{unconfirmed:'На сверке'},schedule:{empty:'Нет ссылок'}};
-function section(){let k=page,opts=statuses[k]||{},create=['leaders','visits','mentor','vks'].includes(k)&&live?'<button class="primary" data-add>Добавить</button>':'';return (['staff','leave'].includes(k)?'<button class="primary" data-layout>Обзор по центрам</button>':'')+(['staff','chief'].includes(k)?'<div class="tabbar">'+['staff','chief'].map(x=>btn(x,names[x],'class="'+(x===k?'selected':'')+'"')).join('')+'</div>':'')+'<section class="panel"><div class="bar"><div class="actions"><input id="filter" type="search" aria-label="Искать в разделе" placeholder="Искать в разделе" value="'+esc(query)+'">'+(k==='leave'?'<select id="month" aria-label="Месяц">'+options(months,months[month])+'</select>':'')+(Object.keys(opts).length?'<select id="statusFilter" aria-label="Отбор"><option value="">Все записи</option>'+Object.entries(opts).map(([v,t])=>'<option value="'+v+'" '+(filter===v?'selected':'')+'>'+t+'</option>').join('')+'</select>':'')+create+'</div><a href="'+source(k)+'" rel="noopener noreferrer">Открыть в Google</a></div><div id="count" style="padding:0 18px 12px" class="muted"></div><div class="scroll" id="grid"></div></section>'}
+function section(){let k=page,opts=statuses[k]||{},create=['leaders','visits','mentor','vks'].includes(k)&&live&&CLIENT_ID?'<button class="primary" data-add>Добавить</button>':'';return (['staff','leave'].includes(k)?'<button class="primary" data-layout>Обзор по центрам</button>':'')+(['staff','chief'].includes(k)?'<div class="tabbar">'+['staff','chief'].map(x=>btn(x,names[x],'class="'+(x===k?'selected':'')+'"')).join('')+'</div>':'')+'<section class="panel"><div class="bar"><div class="actions"><input id="filter" type="search" aria-label="Искать в разделе" placeholder="Искать в разделе" value="'+esc(query)+'">'+(k==='leave'?'<select id="month" aria-label="Месяц">'+options(months,months[month])+'</select>':'')+(Object.keys(opts).length?'<select id="statusFilter" aria-label="Отбор"><option value="">Все записи</option>'+Object.entries(opts).map(([v,t])=>'<option value="'+v+'" '+(filter===v?'selected':'')+'>'+t+'</option>').join('')+'</select>':'')+create+'</div><a href="'+source(k)+'" rel="noopener noreferrer">Открыть в Google</a></div><div id="count" style="padding:0 18px 12px" class="muted"></div><div class="scroll" id="grid"></div></section>'}
 function monthDays(x){let [a,b]=range(month),iv=intervals(x).map(([s,e])=>[day(s),day(e)]);return Array.from({length:1+(b-a)/86400000},(_,i)=>iv.some(([s,e])=>s<=a+i*86400000&&e>=a+i*86400000))}
 const foldedTeams=new Set();let teamScope=null;function table(){let k=page,raw=rows(k).filter(x=>k!=='leave'||extraLeave(x)===(filter==='extra')),heads=HEAD[k],cohort={},on={};if(k==='leave')raw.forEach(x=>{let c=x.v[0];on[x.r]=monthDays(x);cohort[c]??=Array(31).fill(0);on[x.r].forEach((a,i)=>{if(a)cohort[c][i]++})});
 const overlap=x=>x.v[0]!=='Без ЦМД'&&on[x.r].some((a,i)=>a&&cohort[x.v[0]][i]>1);
@@ -98,14 +98,14 @@ return '<tr'+(closed?' hidden':'')+'><td><button class="employee" data-row="'+x.
 $('#grid').innerHTML=items.length?'<table><thead><tr><th>'+esc(heads[idx[0]])+'</th><th>Карточка</th>'+idx.slice(1).map(i=>'<th>'+esc(heads[i]||'Данные')+'</th>').join('')+(k==='leave'?'<th>'+months[month]+' 2027</th>':'')+'</tr></thead><tbody>'+items.map(x=>'<tr><td><span class="name">'+cell(x,idx[0])+'</span></td><td><button class="outline" data-row="'+x.r+'">'+(meta[k][7].length?'Изменить':'Открыть')+'</button></td>'+idx.slice(1).map(i=>'<td>'+cell(x,i)+'</td>').join('')+(k==='leave'?'<td>'+cal(x)+'</td>':'')+'</tr>').join('')+'</tbody></table>':'<div class="empty">Нет записей по выбранным условиям.</div>'}
 
 let changing=false;
-function edit(r,replace=false){let k=page,x=data[k].find(o=>o.r===r);if(!x)return;selected=x;let person=['staff','chief'].includes(k),c=meta[k][7],h=HEAD[k];changing=person&&(replace||!x.v[3]);
+function edit(r,replace=false){let k=page,x=data[k].find(o=>o.r===r);if(!x)return;selected=x;let person=['staff','chief'].includes(k),c=meta[k][7],h=HEAD[k];changing=!!CLIENT_ID&&person&&(replace||!x.v[3]);
 let fields=h.map((label,i)=>{if(!label||k==='leave'&&i>=4&&i<36||k==='schedule'&&i<6||person&&i===17)return '';
-let val=changing&&i>=3&&!(k==='chief'&&i===8)?'':x.v[i]||'',isEditable=c.includes(i)&&(!person||i!==3||changing);
+let val=changing&&i>=3&&!(k==='chief'&&i===8)?'':x.v[i]||'',isEditable=!!CLIENT_ID&&c.includes(i)&&(!person||i!==3||changing);
 if(!isEditable&&!val)return '';
 let long=val.length>55||['Описание','Примечание','Комментарий','Решение','Повестка','Ответ','Вопрос'].includes(label);
 let field=isEditable?(long?'<textarea rows="3" data-field="'+i+'">'+esc(val)+'</textarea>':'<input data-field="'+i+'" value="'+esc(val)+'" '+(person&&i===3?'required':'')+' autocomplete="off">'):'<span style="font-weight:400;overflow-wrap:anywhere">'+esc(val)+'</span>';
 return '<label class="'+(long?'wide':'')+'">'+esc(label)+field+'</label>'}).join('');
-modal.innerHTML='<form id="record"><div class="sectionHead"><h2>'+(changing?x.v[3]?'Замена сотрудника':'Заполнить ставку':names[k])+'</h2><button type="button" aria-label="Закрыть" data-close>✕</button></div><p class="muted">'+esc(x.v[meta[k][6]]||names[k])+' · Строка '+r+'</p>'+(person&&!changing?'<button type="button" class="outline" data-replace>Заменить сотрудника</button>':'')+(changing?'<div class="hint">Будет создан новый код сотрудника. '+(x.v[3]?'Из штатки будут убраны данные сотрудника «'+esc(x.v[3])+'», включая его контакты и отметки о доступах. ':'')+'Записи отпусков сохранятся отдельно. Проверьте их после замены.</div>':'')+(k==='leave'?'<div class="hint">Введите начало в формате ДД.ММ.2027 и число дней. Окончание рассчитает таблица. Неиспользуемые части оставьте пустыми.</div>':'')+'<div class="form">'+fields+'</div><div class="error" role="alert"></div><div class="actions"><a href="'+source(k,r)+'" rel="noopener noreferrer">Строка в таблице</a><button type="button" data-close>Закрыть</button>'+(c.length?'<button type="submit" class="primary">'+(live?'Проверить изменения':'Проверить пример')+'</button>':'')+'</div></form>';
+modal.innerHTML='<form id="record"><div class="sectionHead"><h2>'+(changing?x.v[3]?'Замена сотрудника':'Заполнить ставку':names[k])+'</h2><button type="button" aria-label="Закрыть" data-close>✕</button></div><p class="muted">'+esc(x.v[meta[k][6]]||names[k])+' · Строка '+r+'</p>'+(CLIENT_ID&&person&&!changing?'<button type="button" class="outline" data-replace>Заменить сотрудника</button>':'')+(changing?'<div class="hint">Будет создан новый код сотрудника. '+(x.v[3]?'Из штатки будут убраны данные сотрудника «'+esc(x.v[3])+'», включая его контакты и отметки о доступах. ':'')+'Записи отпусков сохранятся отдельно. Проверьте их после замены.</div>':'')+(CLIENT_ID&&k==='leave'?'<div class="hint">Введите начало в формате ДД.ММ.2027 и число дней. Окончание рассчитает таблица. Неиспользуемые части оставьте пустыми.</div>':'')+'<div class="form">'+fields+'</div><div class="error" role="alert"></div><div class="actions"><a href="'+source(k,r)+'" rel="noopener noreferrer">Изменить в Google Таблицах ↗</a><button type="button" data-close>Закрыть</button>'+(CLIENT_ID&&c.length?'<button type="submit" class="primary">'+(live?'Проверить изменения':'Проверить пример')+'</button>':'')+'</div></form>';
 if(!modal.open)modal.showModal();modal.scrollTop=0;$('#record').onsubmit=review}
 function review(e){e.preventDefault();let k=page,x=selected,changes={};for(const input of modal.querySelectorAll('[data-field]')){let i=+input.dataset.field,v=input.value.trim();if((changing&&i===3)||v!==String(x.v[i]||'').trim())changes[i]=v}
 if(!Object.keys(changes).length){$('.error').textContent='Вы пока ничего не изменили.';return}
@@ -122,7 +122,7 @@ if('star'in a){let f=new Set(favorites);if(f.has(a.star))f.delete(a.star);else f
 document.addEventListener('change',e=>{let el=e.target;if(el.id==='center'){center=el.value;render()}if(el.id==='month'){month=months.indexOf(el.value);render()}if(el.id==='statusFilter'){filter=el.value;table()}});
 document.addEventListener('input',e=>{if(e.target.id==='filter'){query=e.target.value;table()}if(e.target.id==='query'){let q=norm(e.target.value),out=[];$('#hits').hidden=!q;if(!q)return;for(let [k,n] of Object.entries(names))if(norm(n).includes(q))out.push(btn(k,icon(k)+esc(n),'data-clear="1"'));for(let x of [...(data.staff||[]),...(data.chief||[])])if(x.v[3]&&norm(x.v[3]+' '+x.v[1]).includes(q))out.push(btn(x.r<17?'chief':'staff',esc(x.v[3])+' <small>'+esc(x.v[1])+'</small>','data-clear="1" data-q="'+esc(x.v[3])+'"'));for(let n of centers())if(norm(n).includes(q))out.unshift(btn('centers',esc(n),'data-clear="1" data-q="'+esc(n)+'"'));$('#hits').innerHTML=out.slice(0,12).join('')||'<div class="empty">Совпадений нет</div>'}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('#hits').hidden=true;$('aside').classList.remove('open')}});
-$('#lens').innerHTML=icon('search');$('#demo').hidden=live;nav();queueMicrotask(startPortal);
+$('#lens').innerHTML=icon('search');$('#demo').hidden=live;nav();queueMicrotask(startPortal);window.addEventListener('hashchange',()=>location.reload());
 setInterval(()=>{if(!authorized()||loading||document.hidden||modal.open||document.activeElement?.matches('input,select,textarea')||$('#grid')?.scrollTop>0||$('#grid')?.scrollLeft>0)return;load()},60000);
 function input_(k,c,x){
  if(typeof x!=='string'||x.length>3000||/^\s*=/.test(x))throw Error('Введите значение без формулы');
@@ -138,7 +138,7 @@ function input_(k,c,x){
 const bookParam=new URLSearchParams(location.hash.slice(1)).get('book')||''
 const BOOK=/^[a-zA-Z0-9_-]{30,100}$/.test(bookParam)?bookParam:''
 let access='',expires=0,profile=''
-function authorized(){return Boolean(access&&Date.now()<expires)}
+function authorized(){if(!CLIENT_ID)return !!BOOK;return Boolean(access&&Date.now()<expires)}
 function landing(){
  view.innerHTML='<section class="box" style="max-width:620px;margin:6vh auto;padding:32px"><h1>Портал ЦАО</h1><p class="hint" id="intro"></p><div id="enter" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center"></div></section>'
  const msg=$('#intro'),bar=$('#enter')
@@ -169,7 +169,7 @@ function landing(){
  },error_callback:()=>{msg.textContent='Вход прерван. Разрешите браузеру открыть окно входа.'}}).requestAccessToken()
  }
 }
-function startPortal(){
+function startPortal(){if(BOOK&&!CLIENT_ID)return openPublic();
  landing()
  if(BOOK&&CLIENT_ID){const sdk=document.createElement('script');sdk.src='https://accounts.google.com/gsi/client';document.head.append(sdk)}
  window.addEventListener('online',()=>{if(authorized()&&!loading&&!modal.open)load(true)})
@@ -189,7 +189,7 @@ function parseDay(v){
 }
 function dayMonth(dt){return [dt.getUTCDate(),dt.getUTCMonth()+1].map(n=>String(n).padStart(2,'0')).join('.')}
 async function readSections(keys,all=false,one=0){
- const dataFilters=keys.map(k=>{const [,,sheetId,a,b,w]=meta[k];return {gridRange:{sheetId,startRowIndex:(one||a)-1,endRowIndex:one||b,startColumnIndex:0,endColumnIndex:w}}})
+ if(!CLIENT_ID)return Object.fromEntries(await Promise.all(keys.map(async k=>[k,await publicSection(k)])));const dataFilters=keys.map(k=>{const [,,sheetId,a,b,w]=meta[k];return {gridRange:{sheetId,startRowIndex:(one||a)-1,endRowIndex:one||b,startColumnIndex:0,endColumnIndex:w}}})
  const result=await sheets('getByDataFilter?fields=sheets(properties(sheetId),data(startRow,rowData(values(formattedValue,hyperlink,userEnteredValue))))',{dataFilters,includeGridData:true})
  const out={}
  for(const k of keys){
@@ -251,7 +251,7 @@ async function api(method,k){
  if(method==='favorites'){localStorage.setItem(profile,JSON.stringify(k));return k}
  if(method==='overview')return {data:await readSections(['staff','chief','leave','leaders','plan','schedule']),fav:JSON.parse(localStorage.getItem(profile)||'[]'),user:'Мой профиль'}
  if(method==='getSection')return (await readSections([k]))[k]
- if(method==='saveRecord')return saveRow(k)
+ if(!CLIENT_ID)throw Error('Для изменений откройте строку в таблице.');if(method==='saveRecord')return saveRow(k)
  if(method==='nextRecord'&&['leaders','visits','mentor','vks'].includes(k)){
  const row=(await readSections([k],true))[k].find(x=>!x.v.some(Boolean)&&!x.f.some(Boolean))
  if(row)return row
@@ -259,3 +259,51 @@ async function api(method,k){
  }
  throw Error('Этот раздел доступен для просмотра.')
 }
+
+function csvRows(text){
+ const result=[]
+ let row=[],field='',quoted=false
+ for(let i=0;i<text.length;i++){
+  const c=text[i]
+  if(c==='"'){
+   if(quoted&&text[i+1]==='"'){field+='"';i++}else quoted=!quoted
+  }else if(!quoted&&c===','){row.push(field);field=''}
+  else if(!quoted&&(c==='\n'||c==='\r')){
+   row.push(field);result.push(row);row=[];field=''
+   if(c==='\r'&&text[i+1]==='\n')i++
+  }else field+=c
+ }
+ if(quoted)throw Error('Неполный ответ Google')
+ if(row.length||field){row.push(field);result.push(row)}
+ return result
+}
+async function publicSection(k){
+ const [,,gid,a,b,w]=meta[k]
+ let col='',n=w
+ while(n){n--;col=String.fromCharCode(65+n%26)+col;n=Math.floor(n/26)}
+ const url='https://docs.google.com/spreadsheets/d/'+BOOK+'/export?format=csv&gid='+gid+'&range=A'+a+':'+col+b
+ const res=await fetch(url,{credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(30000)})
+ if(!res.ok||!res.headers.get('content-type')?.includes('csv'))throw Error('Проверьте доступ к таблице по ссылке.')
+ let group=''
+ return csvRows((await res.text()).replace(/^\uFEFF/,'')).map((row,i)=>{
+  const v=Array.from({length:w},(_,c)=>row[c]||'')
+  if(!v.some(x=>x.trim())||k==='leave'&&!v[1]||k==='schedule'&&!v[6])return null
+  if(k==='leave')v.fill('',4,36)
+  if(k==='rooms'||k==='info'){const c=k==='rooms'?1:0;group=v[c]||group;v[c]=group}
+  return {r:a+i,v,urls:{}}
+ }).filter(Boolean)
+}
+function openPublic(){
+ profile='cao-favorites:'+BOOK
+ const directLink=document.createElement('a')
+ directLink.href='https://docs.google.com/spreadsheets/d/'+BOOK+'/edit'
+ directLink.rel='noopener noreferrer'
+ directLink.textContent='Рабочая таблица ↗'
+ directLink.style.cssText='font-size:14px;color:#8b2149;font-weight:600'
+ const who=document.querySelector('.who')
+ who.after(directLink);who.hidden=true;who.style.display='none'
+ load(true)
+ window.addEventListener('online',()=>{if(!loading&&!modal.open)load(true)})
+ window.addEventListener('focus',()=>{if(!loading&&!modal.open&&!document.hidden)load(true)})
+}
+
