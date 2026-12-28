@@ -12,47 +12,28 @@ function toast(t){$('#toast').textContent=t;$('#toast').hidden=false;clearTimeou
 function nav(){$('nav').innerHTML=groups.map(([title,...ks])=>(title?'<h3>'+title+'</h3>':'')+ks.map(k=>btn(k,icon(k)+names[k]+(k==='fav'&&favorites.length?' · '+favorites.length:''),page===k?'class="active" aria-current="page"':'')).join('')).join('')}
 function rows(k){return (data[k]||[]).filter(x=>!center||meta[k][6]<0||norm(x.v[meta[k][6]])===norm(center))}
 function centers(){return [...new Set((data.staff||[]).map(x=>x.v[1]).filter(Boolean))]}
-function time(){let d=new Date();$('#status').textContent=live?'Обновлено в '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+' · Изменения из Google Таблиц загружаются при открытии раздела и каждую минуту.':'Локальный просмотр · Данные для проверки интерфейса'}
-const mainKeys=['staff','chief','leave','leaders','plan','schedule'],issues=new Map(),reads=new Map()
-let preferBackup=0,retryHandle=0
+function time(){let d=new Date();$('#status').textContent=live?'Обновлено в '+d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'})+' · Изменения из Google Таблиц загружаются при открытии раздела и каждые две минуты.':'Локальный просмотр · Данные для проверки интерфейса'}
+const mainKeys=['staff','chief','leave','leaders','plan','schedule'],issues=new Map()
+let retryHandle=0
 function savedStars(){
  try{const a=JSON.parse(localStorage.getItem(profile)||'[]');if(Array.isArray(a))return a.filter(k=>meta[k])}catch{}
  return favorites
 }
 function delay(ms){return new Promise(ok=>setTimeout(ok,ms))}
 async function readSafe(k){
- if(navigator.onLine===false)throw Error('Нет подключения к интернету.')
- const primary=async()=>({rows:await publicSection(k),mode:''})
- if(Date.now()>preferBackup){
-  try{return await primary()}catch{preferBackup=Date.now()+25000}
- }
- if(!linkPort)await delay(750)
- if(linkPort&&!linkPort.source.closed){
-  try{return {rows:await rpc('getSection',k),mode:''}}catch{}
- }
- try{
-  const rows=await publicSection(k,true)
-  if(mainKeys.includes(k)&&!rows.length)throw Error()
-  return {rows,mode:'preview'}
- }catch{
-  await delay(700)
-  return primary()
- }
-}
-function getRows(k){
- if(!reads.has(k))reads.set(k,readSafe(k).finally(()=>reads.delete(k)))
- return reads.get(k)
+ try{return {rows:await publicSection(k),mode:'csv'}}
+ catch{return {rows:await publicSection(k,true),mode:'preview'}}
 }
 function note(keys){
  const failed=keys.filter(k=>issues.get(k)==='failed')
  const backup=keys.filter(k=>issues.get(k)==='preview')
  const label=ks=>ks.map(k=>names[k]).join(', ')
- const message=[failed.length?'Не удалось обновить '+label(failed)+'. Ранее загруженные данные могут быть устаревшими.':'',backup.length?'Резервный просмотр. Google может пропустить скрытые строки и отдельные значения в разделах «'+label(backup)+'». Для полной загрузки подключите Google.':''].filter(Boolean).join(' ')
+ const message=[keys.some(k=>issues.get(k)==='csv')?'Открыта копия для просмотра. При восстановлении связи редактирование подключится автоматически.':'',failed.length?'Не удалось обновить '+label(failed)+'. Ранее загруженные данные могут быть устаревшими.':'',backup.length?'Резервный просмотр. Google может пропустить скрытые строки и отдельные значения в разделах «'+label(backup)+'». Полная загрузка повторится автоматически.':''].filter(Boolean).join(' ')
  let box=document.getElementById('loadNotice')
  if(!message){box?.remove();return}
  if(!box){box=document.createElement('div');box.id='loadNotice';box.setAttribute('role','status');view.before(box)}
- box.innerHTML='<span>'+esc(message)+'</span><button data-refresh>Повторить</button><button id="recoverGoogle">Подключить Google</button>'
- box.querySelector('#recoverGoogle').onclick=()=>beginLink(true)
+ box.innerHTML='<span>'+esc(message)+'</span><button data-refresh>Повторить</button>'
+
 }
 async function load(reset=false){
  if(!authorized()){landing();return}
@@ -61,44 +42,43 @@ async function load(reset=false){
  loading=true
  clearTimeout(retryHandle)
  const keys=page==='home'?mainKeys:page==='staff'?['staff','chief']:meta[page]?[page]:[]
- if(page!=='home'&&!data.staff&&page!=='staff'&&page!=='fav')keys.push('staff')
- if(reset)preferBackup=0
+ if(page==='chief'&&!data.staff)keys.push('staff')
+ 
  favorites=savedStars()
  try{
+  let batch
+  if(keys.length){
+   try{batch=await rpc('sections',keys)}catch{}
+   if(seq!==stamp||modal.open)return
+  }
   await Promise.all(keys.map(async k=>{
    try{
-    const {rows,mode}=await getRows(k)
+    if(Array.isArray(batch?.[k])){data[k]=batch[k];issues.delete(k);return}
+    const {rows,mode}=await readSafe(k)
     if(seq!==stamp)return
-    if(mode&&data[k]&&!issues.get(k)){issues.set(k,'failed');return}
-    data[k]=rows
-    if(mode)issues.set(k,mode);else issues.delete(k)
+    if(mode==='preview'&&data[k]&&issues.get(k)!=='preview'){issues.set(k,'failed');return}
+    data[k]=rows;issues.set(k,mode)
    }catch{if(seq===stamp)issues.set(k,'failed')}
   }))
   if(seq!==stamp||modal.open)return
-  note(keys)
+  note(keys);if(keys.some(k=>issues.has(k)))linkState('Повторить подключение')
   if((page==='home'&&!keys.some(k=>data[k]))||(meta[page]&&!data[page]))throw Error()
   render()
   if(keys.some(k=>issues.get(k)==='failed'))$('#status').textContent='Часть данных не обновилась.'
   else time()
  }catch{
   if(seq!==stamp)return
-  view.innerHTML='<div class="box"><h2>Нет ответа от Google Таблиц</h2><p class="hint">Проверьте интернет или нажмите «Подключить Google» и выберите рабочий аккаунт. После подключения данные загрузятся автоматически.</p><a rel="noopener noreferrer" href="https://docs.google.com/spreadsheets/d/'+BOOK+'/edit">Открыть рабочую таблицу</a></div>'
+  view.innerHTML='<div class="box"><h2>Нет ответа от Google Таблиц</h2><p class="hint">Проверьте интернет. Повторим запрос автоматически.</p><a rel="noopener noreferrer" href="https://docs.google.com/spreadsheets/d/'+BOOK+'/edit">Открыть рабочую таблицу</a></div>'
  }finally{
   if(seq===stamp){
    loading=false
-   if(keys.some(k=>issues.has(k))&&linkPort&&!linkPort.source.closed&&keys.some(k=>issues.get(k)==='preview'))retryHandle=setTimeout(()=>{if(!loading&&!modal.open&&!document.hidden)load()},30000)
+   if(keys.some(k=>issues.has(k)))retryHandle=setTimeout(()=>{if(!loading&&!modal.open&&!document.hidden)load()},45000)
   }
  }
 }
-function refreshAfterLink(){
- if(!issues.size)return
- if(loading){setTimeout(refreshAfterLink,1000);return}
- if(!modal.open){preferBackup=Date.now()+20000;load()}
-}
 async function showRow(r){
  const k=page
- if(issues.get(k)==='preview'){
-  if(!linkPort){toast('Для проверки строки нажмите «Подключить Google».');return}
+ if(issues.has(k)){
   const x=data[k].find(o=>o.r===r)
   if(!x)return
   try{
@@ -107,7 +87,7 @@ async function showRow(r){
    const same=fresh.find(y=>y.r===r)
    data[k]=fresh;issues.delete(k);render();note([k])
    if(!same||[0,1,2,3].some(i=>x.v[i]!==same.v[i])){toast('Загружен полный список. Выберите строку ещё раз.');return}
-  }catch{toast('Не удалось проверить строку. Подключите Google повторно.');return}
+  }catch{toast('Не удалось проверить строку. Попробуйте ещё раз через минуту.');return}
  }
  edit(r)
 }
@@ -206,7 +186,7 @@ if(!modal.open)modal.showModal();modal.scrollTop=0;$('#record').onsubmit=review}
 function review(e){e.preventDefault();let k=page,x=selected,changes={};for(const input of modal.querySelectorAll('[data-field]')){let i=+input.dataset.field,v=input.value.trim();if((changing&&i===3)||v!==String(x.v[i]||'').trim())changes[i]=v}
 if(!Object.keys(changes).length){$('.error').textContent='Вы пока ничего не изменили.';return}
 if(changing&&!changes[3]){$('.error').textContent='Введите ФИО.';return}
-let p={k,r:x.r,rev:x.rev,replace:changing,changes};let section=document.createElement('div');section.id='review';section.innerHTML='<h2>Проверка изменений</h2><p class="hint">'+esc(names[k])+' · Строка '+x.r+(changing?' · Прежние данные сотрудника будут очищены. Отпуска останутся без изменений.':'')+'</p>'+Object.entries(changes).map(([i,v])=>'<p style="overflow-wrap:anywhere;margin:12px 0"><b>'+esc(HEAD[k][i])+'</b><br>'+esc(x.v[i]||'Пусто')+' → '+esc(v||'Очистить')+'</p>').join('')+'<p class="error" role="alert" id="saveStatus"></p><div class="actions"><button type="button" id="connectAgain">Подключить Google</button><button id="backEdit">Назад</button><button class="primary" id="commit">'+(live?'Сохранить':'Применить в примере')+'</button></div>';$('#record').hidden=true;modal.append(section);$('#connectAgain').onclick=()=>{beginLink(true);$('#saveStatus').textContent='Подключение через Google…'};if(!linkPort)$('#saveStatus').textContent='Для сохранения подключите Google. Окно подключения оставьте открытым.';modal.scrollTop=0;$('#backEdit').onclick=()=>{$('#record').hidden=false;section.remove()};$('#commit').onclick=async()=>{if(page!==p.k)return;$('#commit').disabled=true;$('#backEdit').disabled=true;$('#saveStatus').textContent='Проверяем данные и сохраняем…';try{data[k]=await api('saveRecord',p);modal.close();render();time();toast(live?'Сохранено в таблице':'Изменения применены только в примере')}catch(err){$('#review .error').textContent=err.message;$('#commit').disabled=false;$('#backEdit').disabled=false}}}
+let p={k,r:x.r,rev:x.rev,replace:changing,changes};let section=document.createElement('div');section.id='review';section.innerHTML='<h2>Проверка изменений</h2><p class="hint">'+esc(names[k])+' · Строка '+x.r+(changing?' · Прежние данные сотрудника будут очищены. Отпуска останутся без изменений.':'')+'</p>'+Object.entries(changes).map(([i,v])=>'<p style="overflow-wrap:anywhere;margin:12px 0"><b>'+esc(HEAD[k][i])+'</b><br>'+esc(x.v[i]||'Пусто')+' → '+esc(v||'Очистить')+'</p>').join('')+'<p class="error" role="alert" id="saveStatus"></p><div class="actions"><button id="backEdit">Назад</button><button class="primary" id="commit">'+(live?'Сохранить':'Применить в примере')+'</button></div>';$('#record').hidden=true;modal.append(section);modal.scrollTop=0;$('#backEdit').onclick=()=>{$('#record').hidden=false;section.remove()};$('#commit').onclick=async()=>{if(page!==p.k)return;$('#commit').disabled=true;$('#backEdit').disabled=true;$('#saveStatus').textContent='Проверяем данные и сохраняем…';try{data[k]=await api('saveRecord',p);modal.close();render();time();toast(live?'Сохранено в таблице':'Изменения применены только в примере')}catch(err){$('#review .error').textContent=err.message;$('#commit').disabled=false;$('#backEdit').disabled=false}}}
 document.addEventListener('click',async e=>{let b=e.target.closest('button');if(!e.target.closest('.search'))$('#hits').hidden=true;if(!b)return;let a=b.dataset;if('step'in a){month=Math.min(11,Math.max(0,month+Number(a.step)));render();return}
 if('chief'in a){const r=Number(a.chief);center=data.chief.find(x=>x.r===r)?.v[1]||'';go('chief');return}
 if('layout'in a){overviewMode=!overviewMode;render();return}if('team'in a){const close=b.getAttribute('aria-expanded')==='true';b.setAttribute('aria-expanded',String(!close));if(close)foldedTeams.add(a.team);else foldedTeams.delete(a.team);for(const row of Array.from(b.closest('tbody').rows).slice(1))row.hidden=close;return}
@@ -219,7 +199,7 @@ document.addEventListener('change',e=>{let el=e.target;if(el.id==='center'){cent
 document.addEventListener('input',e=>{if(e.target.id==='filter'){query=e.target.value;table()}if(e.target.id==='query'){let q=norm(e.target.value),out=[];$('#hits').hidden=!q;if(!q)return;for(let [k,n] of Object.entries(names))if(norm(n).includes(q))out.push(btn(k,icon(k)+esc(n),'data-clear="1"'));for(let x of [...(data.staff||[]),...(data.chief||[])])if(x.v[3]&&norm(x.v[3]+' '+x.v[1]).includes(q))out.push(btn(x.r<17?'chief':'staff',esc(x.v[3])+' <small>'+esc(x.v[1])+'</small>','data-clear="1" data-q="'+esc(x.v[3])+'"'));for(let n of centers())if(norm(n).includes(q))out.unshift(btn('centers',esc(n),'data-clear="1" data-q="'+esc(n)+'"'));$('#hits').innerHTML=out.slice(0,12).join('')||'<div class="empty">Совпадений нет</div>'}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){$('#hits').hidden=true;$('aside').classList.remove('open')}});
 $('#lens').innerHTML=icon('search');$('#demo').hidden=live;nav();queueMicrotask(startPortal);window.addEventListener('hashchange',()=>location.reload());
-setInterval(()=>{if(!authorized()||saving||loading||document.hidden||modal.open||document.activeElement?.matches('input,select,textarea')||$('#grid')?.scrollTop>0||$('#grid')?.scrollLeft>0)return;load()},60000);
+setInterval(()=>{if(!authorized()||saving||loading||document.hidden||modal.open||document.activeElement?.matches('input,select,textarea')||$('#grid')?.scrollTop>0||$('#grid')?.scrollLeft>0)return;load()},120000);
 const bookParam=new URLSearchParams(location.hash.slice(1)).get('book')||''
 const BOOK=/^[a-zA-Z0-9_-]{30,100}$/.test(bookParam)?bookParam:''
 let profile='';function authorized(){return !!BOOK}
@@ -292,72 +272,43 @@ function openPublic(){
  who.after(directLink);who.hidden=true;who.style.display='none'
  load(true)
  window.addEventListener('online',()=>{if(!loading&&!modal.open)load(true)})
- window.addEventListener('focus',()=>{if(!loading&&!modal.open&&!document.hidden)load(true)})
+ 
 }
 
 
-const gateway='https://script.google.com/macros/s/AKfycbxJCrd4RZtYP2v09eARz1Jm-WmofHAuv_qwegMpTF0LNlfdcBXqDM50EYAfCq7bD1rb/exec'
-let linkPort=null,bridgeFrame=null,bridgePopup=null,linkToken='',requests=new Map(),saving=false
+const gateway='https://script.google.com/macros/s/AKfycbwvMjIAzzUNjLjLjQE-1DqnOnb825jJRa2tigicqWFdHS5KfHP-5Yjzohbd_m2V1umq/exec'
+let saving=false
 function linkState(label,good=false){
  const el=document.getElementById('linkState')
  if(el){el.textContent=label;el.style.color=good?'#006453':'#842140'}
 }
-function beginLink(popup=false){
- if(saving||requests.size)return
- linkPort=null
- linkToken=makeId()
- const url=gateway+'?bridge='+linkToken+(popup?'&popup=1':'')
- const key=linkToken
- bridgeFrame?.remove()
- linkState('Подключение…')
- if(popup){
-  bridgePopup=window.open(url,'caoEditor','width=490,height=540')
-  if(!bridgePopup)linkState('Разрешите окно входа')
- }else{
-  bridgeFrame=document.createElement('iframe')
-  bridgeFrame.hidden=true;bridgeFrame.title='Связь с Google Таблицами';bridgeFrame.src=url
-  document.body.append(bridgeFrame)
- }
- setTimeout(()=>{if(key===linkToken&&!linkPort)linkState('Подключить Google')},14000)
-}
-window.addEventListener('message',e=>{
- const m=e.data
- if(!m||!linkToken||m.cao!==linkToken||!/^https:\/\/[a-z0-9-]+(?:\.script)?\.googleusercontent\.com$/.test(e.origin))return
- if(m.ready&&!linkPort){
-  linkPort={source:e.source,origin:e.origin}
-  linkState('Редактирование подключено',true);refreshAfterLink()
-  const tip=document.getElementById('saveStatus')
-  if(tip)tip.textContent='Связь установлена. Нажмите «Сохранить».'
-  return
- }
- if(!linkPort||e.source!==linkPort.source||e.origin!==linkPort.origin)return
- const q=requests.get(m.id)
- if(!q)return
- requests.delete(m.id);clearTimeout(q.timer)
- if(m.error)q.reject(Error(m.error));else q.resolve(m.value)
-})
-function rpc(name,arg){
- if(!linkPort||linkPort.source.closed||!navigator.onLine)throw Error('Связь прервана. Нажмите «Подключить Google» и дождитесь подтверждения.')
- return new Promise((resolve,reject)=>{
-  const id=makeId()
-  const timer=setTimeout(()=>{
-   requests.delete(id);linkPort=null;linkState('Подключить Google')
-   reject(Error(name==='saveRecord'?'Подтверждение не получено. Перед повтором проверьте строку.':'Нет ответа Google. Подключитесь повторно.'))
-  },45000)
-  requests.set(id,{resolve,reject,timer})
-  linkPort.source.postMessage({cao:linkToken,id,name,arg,book:BOOK},linkPort.origin)
- })
-}
 function addConnector(){
  const btn=document.createElement('button')
- btn.id='linkState';btn.type='button';btn.textContent='Подключить Google'
+ btn.id='linkState';btn.type='button';btn.textContent='Загрузка…'
+ btn.title='Обновить данные'
  btn.style.cssText='font-size:12px;border:1px solid #b5cecb;padding:6px 10px;border-radius:12px;background:white'
- btn.onclick=()=>beginLink(true)
+ btn.onclick=()=>load(true)
  document.querySelector('.who').before(btn)
- beginLink()
- window.addEventListener('online',()=>{if(!saving)beginLink()})
  window.addEventListener('offline',()=>linkState('Нет сети'))
  modal.addEventListener('cancel',e=>{if(saving)e.preventDefault()})
+}
+async function rpc(name,arg){
+ if(!navigator.onLine)throw Error('Нет сети. Введённые данные остались в форме.')
+ const write=name==='saveRecord',controller=new AbortController()
+ const timer=setTimeout(()=>controller.abort(),write?45000:24000)
+ let result
+ try{
+  const res=await fetch(gateway,{method:'POST',credentials:'omit',referrerPolicy:'no-referrer',redirect:'follow',cache:'no-store',signal:controller.signal,headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({name,arg,book:BOOK})})
+  if(!res.ok)throw Error()
+  result=await res.json()
+ }catch{
+  linkState('Проверить связь')
+  throw Error(write?'Подтверждение записи не получено. Проверьте строку перед повтором.':'Google не отвечает. Повторите попытку.')
+ }finally{clearTimeout(timer)}
+ if(result.error)throw Error(result.error)
+ if(!Object.prototype.hasOwnProperty.call(result,'value'))throw Error('Неполный ответ сервера')
+ linkState('На связи',true)
+ return result.value
 }
 async function commitRow(p){
  saving=true
@@ -375,4 +326,3 @@ async function commitRow(p){
  }finally{saving=false}
 }
 
-function makeId(){return crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(18)),n=>n.toString(16).padStart(2,'0')).join('')}
